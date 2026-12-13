@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rota Bioceânica - Jogo Educativo</title>
+
+    <!-- ══ FIREBASE ══ -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+        import {
+            getFirestore, collection, addDoc, query,
+            where, orderBy, limit, getDocs, Timestamp
+        } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+        // ─────────────────────────────────────────────
+        //  🔧 SUBSTITUA PELOS SEUS DADOS DO FIREBASE
+        // ─────────────────────────────────────────────
+        const firebaseConfig = {
+            apiKey: "AIzaSyBdQtuYVQYtRevbbYy_0eegrr-lfYKXw0E",
+            authDomain: "jogo-rota.firebaseapp.com",
+            projectId: "jogo-rota",
+            storageBucket: "jogo-rota.firebasestorage.app",
+            messagingSenderId: "232080156095",
+            appId: "1:232080156095:web:d2db5e549e61915664ed0a",
+            measurementId: "G-R8CDZJTYWT"
+        };
+        // ─────────────────────────────────────────────
+
+        const app = initializeApp(firebaseConfig);
+        const db  = getFirestore(app);
+
+        /* ── Helpers de semana ── */
+        function getWeekStart() {
+            const now = new Date();
+            const day = now.getDay();                          // 0=dom
+            const diff = now.getDate() - day + (day === 0 ? -6 : 1); // volta à segunda
+            const monday = new Date(now);
+            monday.setDate(diff);
+            monday.setHours(0, 0, 0, 0);
+            return monday;
+        }
+
+        function weekLabel() {
+            const mon = getWeekStart();
+            const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+            const fmt = d => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+            return fmt(mon) + ' – ' + fmt(sun);
+        }
+
+        /* ── Salvar pontuação ── */
+        async function saveScore(nickname, scores, profile) {
+            const total = Math.round(scores.economy + scores.environment + scores.social);
+            const weekStart = getWeekStart();
+
+            // Calcula expireAt = próxima segunda-feira (fim da semana atual)
+            const expireAt = new Date(weekStart);
+            expireAt.setDate(weekStart.getDate() + 7);  // +7 dias = próxima segunda
+
+            await addDoc(collection(db, "ranking"), {
+                nickname:   nickname,
+                score:      total,
+                economy:    Math.round(scores.economy),
+                environment:Math.round(scores.environment),
+                social:     Math.round(scores.social),
+                profile:    profile.replace(/^[^\s]+ /, '').slice(0, 20),
+                weekStart:  Timestamp.fromDate(weekStart),
+                expireAt:   Timestamp.fromDate(expireAt),   // ← campo usado pelo TTL
+                createdAt:  Timestamp.now()
+            });
+        }
+
+        /* ── Carregar ranking da semana ── */
+        async function loadWeekRanking(limitN = 15) {
+            const weekStart = Timestamp.fromDate(getWeekStart());
+            const q = query(
+                collection(db, "ranking"),
+                where("weekStart", "==", weekStart),
+                orderBy("score", "desc"),
+                limit(limitN)
+            );
+            const snap = await getDocs(q);
+            return snap.docs.map(d => d.data());
+        }
+
+        /* ── Expõe funções para o restante do código (fora do module) ── */
+        window._fb = { saveScore, loadWeekRanking, weekLabel };
+        window.dispatchEvent(new Event('firebase-ready'));
+    </script>
+
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --primary: #2563eb;
+            --secondary: #10b981;
+            --danger: #ef4444;
+            --warning: #f59e0b;
+            --dark: #1e293b;
+            --light: #f8fafc;
+            --economy: #3b82f6;
+            --environment: #22c55e;
+            --social: #f59e0b;
+            --gold: #f59e0b;
+            --silver: #94a3b8;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            max-width: 900px;
+            width: 100%;
+            overflow: hidden;
+            animation: slideUp 0.5s ease;
+            margin: auto;
+        }
+
+        @keyframes slideUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+
+        .header {
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        .header h1 { font-size: 2rem; margin-bottom: 10px; text-shadow: 2px 2px 4px rgba(0,0,0,.2); }
+        .header p  { opacity: .95; font-size: 1.1rem; }
+
+        .content { padding: 30px; }
+
+        .screen { display: none; }
+        .screen.active { display: block; animation: fadeIn .4s ease; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+        /* ── BOTÕES ── */
+        .btn {
+            background: var(--primary); color: white; border: none;
+            padding: 15px 30px; border-radius: 10px; font-size: 1rem;
+            cursor: pointer; transition: all .3s; font-weight: 600;
+            box-shadow: 0 4px 15px rgba(37,99,235,.3);
+        }
+        .btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(37,99,235,.4); }
+        .btn:active { transform: translateY(0); }
+        .btn-secondary { background: var(--secondary); box-shadow: 0 4px 15px rgba(16,185,129,.3); }
+        .btn-secondary:hover { box-shadow: 0 6px 20px rgba(16,185,129,.4); }
+
+        /* ── RANKING HOME ── */
+        .ranking-home {
+            background: linear-gradient(135deg, #1e293b, #334155);
+            border-radius: 15px; padding: 20px 24px;
+            margin-bottom: 25px; color: white;
+        }
+        .ranking-home-title {
+            font-size: 1.05rem; font-weight: 700;
+            margin-bottom: 14px;
+            display: flex; align-items: center; gap: 8px;
+            border-bottom: 1px solid rgba(255,255,255,.15);
+            padding-bottom: 10px;
+        }
+        .rh-week { font-size: .72rem; opacity: .55; font-weight: 400; margin-left: auto; }
+        .ranking-list { display: flex; flex-direction: column; gap: 7px; }
+        .ranking-row {
+            display: grid;
+            grid-template-columns: 34px 1fr 68px 70px;
+            align-items: center; gap: 10px;
+            padding: 8px 10px; border-radius: 8px;
+            background: rgba(255,255,255,.06);
+            font-size: .86rem;
+        }
+        .rank-pos { font-weight: 800; font-size: .95rem; text-align: center; }
+        .rank-pos.p1 { color: var(--gold); }
+        .rank-pos.p2 { color: var(--silver); }
+        .rank-pos.p3 { color: #cd7c2a; }
+        .rank-name  { font-weight: 600; letter-spacing: .04em; }
+        .rank-score { font-weight: 700; text-align: right; color: #a5f3fc; }
+        .rank-prof  { font-size: .66rem; opacity: .6; text-align: right;
+                       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ranking-empty { text-align: center; opacity: .5; font-size: .85rem; padding: 12px 0; }
+        .ranking-footer { margin-top: 12px; font-size: .7rem; opacity: .4; text-align: center; }
+
+        /* ── STATUS FIREBASE ── */
+        .fb-status {
+            display: inline-flex; align-items: center; gap: 6px;
+            font-size: .72rem; padding: 4px 12px; border-radius: 20px;
+            font-weight: 600; margin-bottom: 14px;
+        }
+        .fb-status.ok      { background: #dcfce7; color: #166534; }
+        .fb-status.loading { background: #fef9c3; color: #854d0e; }
+        .fb-status.err     { background: #fee2e2; color: #991b1b; }
+        .fb-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+        /* ── NICKNAME ── */
+        .nickname-screen { text-align: center; padding: 20px 0; }
+        .nickname-screen h2 { font-size: 1.5rem; color: var(--dark); margin-bottom: 8px; }
+        .nickname-screen p  { color: #64748b; margin-bottom: 24px; line-height: 1.6; }
+        .nickname-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 340px; margin: 0 auto; }
+        .nickname-input {
+            width: 100%; padding: 14px 18px; border: 2px solid #e2e8f0;
+            border-radius: 10px; font-size: 1.2rem; font-weight: 700;
+            text-align: center; letter-spacing: .1em; text-transform: uppercase; outline: none;
+            transition: border-color .2s;
+        }
+        .nickname-input:focus { border-color: var(--primary); }
+        .nickname-input.error { border-color: var(--danger); }
+        .nick-rules { font-size: .77rem; color: #94a3b8; line-height: 1.8; }
+        .nick-error { color: var(--danger); font-size: .82rem; font-weight: 600; min-height: 20px; }
+
+        /* ── INDICADORES ── */
+        .indicators { display: grid; grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap: 20px; margin: 30px 0; }
+        .indicator { background: var(--light); padding: 20px; border-radius: 15px; text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,.1); transition: transform .3s; }
+        .indicator:hover { transform: translateY(-5px); }
+        .indicator-icon  { font-size: 2.5rem; margin-bottom: 10px; }
+        .indicator-label { font-weight: 600; color: var(--dark); margin-bottom: 10px; }
+        .indicator-bar   { background: #e2e8f0; height: 12px; border-radius: 10px; overflow: hidden; }
+        .indicator-fill  { height: 100%; border-radius: 10px; transition: width .5s ease; position: relative; overflow: hidden; }
+        .indicator-fill::after {
+            content: ''; position: absolute; inset: 0;
+            background: linear-gradient(90deg,transparent,rgba(255,255,255,.3),transparent);
+            animation: shine 2s infinite;
+        }
+        @keyframes shine { 0%{transform:translateX(-100%)} 100%{transform:translateX(100%)} }
+        .indicator-value { font-size: 1.2rem; font-weight: bold; color: var(--dark); margin-top: 8px; }
+
+        .phase-indicator {
+            background: linear-gradient(135deg,#f093fb,#f5576c);
+            color: white; padding: 15px; border-radius: 10px;
+            text-align: center; margin-bottom: 25px;
+            font-weight: 600; font-size: 1.05rem;
+            box-shadow: 0 4px 15px rgba(245,87,108,.3);
+        }
+
+        .scenario { background: var(--light); padding: 25px; border-radius: 15px; margin-bottom: 25px; box-shadow: 0 4px 15px rgba(0,0,0,.1); }
+        .scenario-title { font-size: 1.3rem; color: var(--dark); margin-bottom: 15px; font-weight: 700; }
+        .scenario-description { color: #475569; line-height: 1.6; font-size: 1.05rem; }
+
+        .choices { display: flex; flex-direction: column; gap: 15px; }
+        .choice-btn {
+            background: white; border: 2px solid var(--primary); color: var(--dark);
+            padding: 20px; border-radius: 12px; text-align: left; cursor: pointer;
+            transition: all .3s; font-size: 1rem; line-height: 1.5;
+            box-shadow: 0 2px 8px rgba(0,0,0,.1);
+        }
+        .choice-btn:hover { background: var(--primary); color: white; transform: translateX(10px); box-shadow: 0 4px 15px rgba(37,99,235,.3); }
+        .choice-btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+        .choice-btn strong { display: block; margin-bottom: 8px; font-size: 1.1rem; }
+
+        /* ── RESULTADO ── */
+        .result-card {
+            background: linear-gradient(135deg,#667eea,#764ba2);
+            color: white; padding: 30px; border-radius: 15px;
+            text-align: center; margin-bottom: 25px;
+            box-shadow: 0 10px 30px rgba(0,0,0,.2);
+        }
+        .result-title    { font-size: 2rem; margin-bottom: 15px; text-shadow: 2px 2px 4px rgba(0,0,0,.2); }
+        .result-subtitle { font-size: 1.2rem; opacity: .95; margin-bottom: 10px; }
+        .result-description { font-size: 1rem; opacity: .9; line-height: 1.6; }
+
+        .total-score-box {
+            background: linear-gradient(135deg,#0f172a,#1e3a5f);
+            color: white; border-radius: 14px; padding: 18px 24px;
+            text-align: center; margin-bottom: 20px;
+        }
+        .total-score-box .lbl { font-size: .85rem; opacity: .65; margin-bottom: 4px; }
+        .total-score-box .val { font-size: 2.8rem; font-weight: 800; color: #a5f3fc; }
+        .total-score-box .sub { font-size: .75rem; opacity: .5; margin-top: 4px; }
+
+        .final-scores { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 20px; margin: 20px 0; }
+        .final-score  { background: white; padding: 20px; border-radius: 12px; text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,.1); }
+        .final-score-icon  { font-size: 2.5rem; margin-bottom: 10px; }
+        .final-score-label { font-weight: 600; color: var(--dark); margin-bottom: 8px; }
+        .final-score-value {
+            font-size: 2rem; font-weight: bold;
+            background: linear-gradient(135deg,var(--primary),var(--secondary));
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+        }
+
+        /* ── RANKING RESULTADO ── */
+        .ranking-result { background: #f8fafc; border-radius: 14px; padding: 20px; margin: 20px 0; }
+        .ranking-result-title { font-size: 1.05rem; font-weight: 700; color: var(--dark); margin-bottom: 14px; }
+        .rr-row {
+            display: grid; grid-template-columns: 34px 1fr 68px 80px;
+            align-items: center; gap: 10px;
+            padding: 9px 12px; border-radius: 8px;
+            margin-bottom: 6px; font-size: .86rem;
+            background: white; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+            transition: transform .2s;
+        }
+        .rr-row:hover { transform: translateX(4px); }
+        .rr-row.me { background: linear-gradient(135deg,#eff6ff,#f0fdf4); border: 1px solid #bfdbfe; }
+        .rr-pos { font-weight: 800; font-size: .95rem; text-align: center; }
+        .rr-pos.p1{color:var(--gold)} .rr-pos.p2{color:var(--silver)} .rr-pos.p3{color:#cd7c2a}
+        .rr-name  { font-weight: 600; letter-spacing: .03em; }
+        .rr-score { font-weight: 700; color: var(--primary); text-align: right; }
+        .rr-prof  { font-size: .68rem; color: #64748b; text-align: right; }
+
+        /* ── MISC ── */
+        .action-buttons { display: flex; gap: 15px; justify-content: center; flex-wrap: wrap; }
+        .instructions   { background: var(--light); padding: 25px; border-radius: 15px; margin-bottom: 25px; }
+        .instructions h3 { color: var(--primary); margin-bottom: 15px; font-size: 1.3rem; }
+        .instructions ul { list-style-position: inside; color: var(--dark); line-height: 1.8; }
+        .instructions li { margin-bottom: 10px; }
+
+        .feedback {
+            background: #fef3c7; border-left: 4px solid var(--warning);
+            padding: 20px; border-radius: 10px; margin: 20px 0;
+            color: var(--dark); line-height: 1.6;
+        }
+        .feedback strong { display: block; margin-bottom: 10px; color: #92400e; }
+
+        .badge { display: inline-block; padding: 5px 15px; border-radius: 20px; font-size: .85rem; font-weight: 600; margin: 5px; }
+        .badge-economy     { background: #dbeafe; color: #1e40af; }
+        .badge-environment { background: #dcfce7; color: #166534; }
+        .badge-social      { background: #fef3c7; color: #92400e; }
+
+        .loading { text-align: center; padding: 60px 30px; }
+        .spinner {
+            border: 4px solid #f3f4f6; border-top: 4px solid var(--primary);
+            border-radius: 50%; width: 50px; height: 50px;
+            animation: spin 1s linear infinite; margin: 0 auto 20px;
+        }
+        @keyframes spin { 0%{transform:rotate(0deg)} 100%{transform:rotate(360deg)} }
+
+        @media (max-width: 640px) {
+            .header h1 { font-size: 1.5rem; }
+            .content   { padding: 20px; }
+            .indicators { grid-template-columns: 1fr; }
+            .choice-btn:hover { transform: translateX(5px); }
+            .action-buttons { flex-direction: column; }
+            .btn { width: 100%; }
+            .rank-prof, .rr-prof { display: none; }
+            .ranking-row { grid-template-columns: 28px 1fr 60px; }
+            .rr-row      { grid-template-columns: 28px 1fr 60px; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+
+    <div class="header">
+        <h1>🌎 Rota Bioceânica</h1>
+        <p>Jogo Educativo de Gestão Sustentável</p>
+    </div>
+
+    <div class="content">
+
+        <!-- ══════ TELA INICIAL ══════ -->
+        <div class="screen active" id="home-screen">
+
+            <div class="ranking-home">
+                <div class="ranking-home-title">
+                    🏆 Ranking Semanal
+                    <span class="rh-week" id="rh-week-label"></span>
+                </div>
+
+                <div id="fb-status-home" class="fb-status loading">
+                    <span class="fb-dot"></span> Conectando ao banco...
+                </div>
+
+                <div class="ranking-list" id="home-ranking-list">
+                    <div class="ranking-empty">Carregando...</div>
+                </div>
+
+                <div class="ranking-footer">
+                    Placar reinicia automaticamente toda segunda-feira &nbsp;·&nbsp; Apenas partidas completas (8 fases)
+                </div>
+            </div>
+
+            <div class="instructions">
+                <h3>🎮 Bem-vindo(a), Gestor(a)!</h3>
+                <p style="margin-bottom:15px;line-height:1.6;color:var(--dark);">
+                    Você foi escolhido para gerenciar a <strong>Rota Bioceânica</strong>, corredor que conecta
+                    o Brasil ao Oceano Pacífico através do Chile. Suas decisões impactam três pilares:
+                </p>
+                <ul>
+                    <li>💰 <strong>Economia:</strong> Desenvolvimento econômico e logística</li>
+                    <li>🌱 <strong>Meio Ambiente:</strong> Preservação do Pantanal e ecossistemas</li>
+                    <li>👥 <strong>Impacto Social:</strong> Bem-estar das comunidades locais</li>
+                </ul>
+            </div>
+
+            <div class="instructions">
+                <h3>📚 Como Jogar</h3>
+                <ul>
+                    <li>O jogo possui <strong>8 fases</strong> — 16 decisões no total</li>
+                    <li>Suas escolhas afetam os três indicadores (0 a 100 pts cada)</li>
+                    <li>Ao final, escolha um <strong>nickname</strong> (até 6 letras) para entrar no ranking</li>
+                    <li>Busque equilíbrio entre os três pilares!</li>
+                </ul>
+            </div>
+
+            <div style="text-align:center;margin-top:30px;">
+                <button class="btn" onclick="startGame()">🚀 Iniciar Jogo</button>
+            </div>
+        </div>
+
+        <!-- ══════ TELA DE JOGO ══════ -->
+        <div class="screen" id="game-screen">
+            <div class="phase-indicator" id="phase-indicator"></div>
+
+            <div class="indicators">
+                <div class="indicator">
+                    <div class="indicator-icon">💰</div>
+                    <div class="indicator-label">Economia</div>
+                    <div class="indicator-bar"><div class="indicator-fill" id="economy-bar" style="width:50%;background:var(--economy)"></div></div>
+                    <div class="indicator-value" id="economy-value">50</div>
+                </div>
+                <div class="indicator">
+                    <div class="indicator-icon">🌱</div>
+                    <div class="indicator-label">Meio Ambiente</div>
+                    <div class="indicator-bar"><div class="indicator-fill" id="environment-bar" style="width:50%;background:var(--environment)"></div></div>
+                    <div class="indicator-value" id="environment-value">50</div>
+                </div>
+                <div class="indicator">
+                    <div class="indicator-icon">👥</div>
+                    <div class="indicator-label">Impacto Social</div>
+                    <div class="indicator-bar"><div class="indicator-fill" id="social-bar" style="width:50%;background:var(--social)"></div></div>
+                    <div class="indicator-value" id="social-value">50</div>
+                </div>
+            </div>
+
+            <div class="scenario" id="scenario-container">
+                <div class="scenario-title" id="scenario-title"></div>
+                <div class="scenario-description" id="scenario-description"></div>
+            </div>
+
+            <div class="choices" id="choices-container"></div>
+            <div id="feedback-container"></div>
+        </div>
+
+        <!-- ══════ TELA DE NICKNAME ══════ -->
+        <div class="screen" id="nickname-screen">
+            <div class="nickname-screen">
+                <h2>🎯 Jogo Completo!</h2>
+                <p>Escolha um nickname para entrar no ranking semanal.<br>
+                   <strong>Máximo 6 letras — sem números, símbolos ou palavrões.</strong></p>
+                <div class="nickname-wrap">
+                    <input type="text" class="nickname-input" id="nickname-input"
+                        maxlength="6" placeholder="GESTOR"
+                        oninput="this.value=this.value.toUpperCase().replace(/[^A-ZÁÉÍÓÚÀÃÕÂÊÎÔÛÇ]/g,'')"
+                        onkeydown="if(event.key==='Enter') submitNickname()">
+                    <div class="nick-rules">
+                        ✔ Apenas letras (mín. 2, máx. 6)<br>
+                        ✔ Será exibido em MAIÚSCULAS<br>
+                        ✔ Sem palavrões ou nomes ofensivos
+                    </div>
+                    <div class="nick-error" id="nick-error"></div>
+                    <button class="btn" id="btn-salvar" onclick="submitNickname()">✅ Salvar no Ranking</button>
+                    <button class="btn btn-secondary" onclick="skipNickname()"
+                        style="padding:10px 20px;font-size:.9rem;">Pular (não salvar)</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ══════ TELA DE RESULTADO ══════ -->
+        <div class="screen" id="result-screen">
+            <div class="result-card">
+                <div class="result-title"       id="result-title"></div>
+                <div class="result-subtitle"    id="result-subtitle"></div>
+                <div class="result-description" id="result-description"></div>
+            </div>
+
+            <div class="total-score-box">
+                <div class="lbl">PONTUAÇÃO TOTAL</div>
+                <div class="val" id="total-score-val">0</div>
+                <div class="sub">soma dos três pilares — máximo 300 pts</div>
+            </div>
+
+            <div class="final-scores">
+                <div class="final-score">
+                    <div class="final-score-icon">💰</div>
+                    <div class="final-score-label">Economia</div>
+                    <div class="final-score-value" id="final-economy">0</div>
+                </div>
+                <div class="final-score">
+                    <div class="final-score-icon">🌱</div>
+                    <div class="final-score-label">Meio Ambiente</div>
+                    <div class="final-score-value" id="final-environment">0</div>
+                </div>
+                <div class="final-score">
+                    <div class="final-score-icon">👥</div>
+                    <div class="final-score-label">Social</div>
+                    <div class="final-score-value" id="final-social">0</div>
+                </div>
+            </div>
+
+            <div class="ranking-result" id="ranking-result">
+                <div class="ranking-result-title">🏆 Ranking Semanal Atualizado</div>
+                <div id="result-ranking-list"><div class="ranking-empty">Carregando...</div></div>
+            </div>
+
+            <div class="action-buttons">
+                <button class="btn"           onclick="restartGame()">🔄 Jogar Novamente</button>
+                <button class="btn btn-secondary" onclick="shareResults()">📤 Compartilhar</button>
+            </div>
+        </div>
+
+    </div><!-- /content -->
+</div><!-- /container -->
+
+<script>
+// ══════════════════════════════════════════════════════
+//  FILTRO DE PALAVRÕES (PT + EN)
+// ══════════════════════════════════════════════════════
+const BLOCKED = [
+    'puta','puto','cuzao','buceta','viado','merda','bosta','caralho','porra',
+    'fdp','foda','otario','imbecil','safado','vagabundo','piranha','traveco',
+    'sexo','porn','droga','crack',
+    'fuck','shit','bitch','ass','nigger','cunt','dick','cock','pussy',
+    'whore','slut','bastard','twat','wank','retard','idiot','moron'
+];
+
+function hasBadWord(str) {
+    const s = str.toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+        .replace(/0/g,'o').replace(/1/g,'i').replace(/3/g,'e').replace(/4/g,'a');
+    return BLOCKED.some(w => s.includes(w));
+}
+
+// ══════════════════════════════════════════════════════
+//  ESTADO DO JOGO
+// ══════════════════════════════════════════════════════
+const gameState = {
+    currentPhase: 0, currentScenario: 0,
+    scores: { economy: 50, environment: 50, social: 50 },
+    history: [], nickname: '', finalProfile: ''
+};
+
+// ══════════════════════════════════════════════════════
+//  FASES
+// ══════════════════════════════════════════════════════
+const phases = [
+    "Fase 1: Planejamento e Construção",
+    "Fase 2: Operação Inicial",
+    "Fase 3: Expansão e Desenvolvimento",
+    "Fase 4: Sustentabilidade a Longo Prazo",
+    "Fase 5: Diplomacia e Integração Regional",
+    "Fase 6: Tecnologia e Inovação",
+    "Fase 7: Cultura e Turismo",
+    "Fase 8: Legado e Futuro"
+];
+
+// ══════════════════════════════════════════════════════
+//  CENÁRIOS (8 fases × 2 cenários = 16 decisões)
+// ══════════════════════════════════════════════════════
+const scenarios = [
+    /* 1 */ [
+        { title:"🛣️ Traçado da Nova Estrada", description:"A construção da principal rodovia da Rota Bioceânica precisa começar. O traçado mais barato atravessa uma área de preservação do Pantanal, enquanto rotas alternativas custam 40% mais e atrasariam o projeto em 18 meses.", choices:[
+            { text:"Construir pelo traçado econômico", description:"Reduz custos e acelera o projeto, mas atravessa áreas sensíveis", impact:{economy:15,environment:-20,social:5} },
+            { text:"Alterar o traçado para contornar áreas protegidas", description:"Aumenta custos mas preserva o ecossistema", impact:{economy:-10,environment:10,social:8} },
+            { text:"Investir em estudos para encontrar traçado equilibrado", description:"Demora mais, mas busca solução técnica ideal", impact:{economy:-5,environment:5,social:10} }
+        ]},
+        { title:"👷 Contratação de Mão de Obra", description:"O projeto precisa de 5.000 trabalhadores. Uma empresa internacional oferece equipe experiente por preço competitivo, mas há pressão para priorizar trabalhadores locais, mesmo exigindo treinamento adicional.", choices:[
+            { text:"Contratar empresa internacional", description:"Maior eficiência mas menos benefícios para a comunidade local", impact:{economy:12,environment:0,social:-8} },
+            { text:"Priorizar trabalhadores locais com capacitação", description:"Desenvolve mão de obra local mas aumenta custos", impact:{economy:-8,environment:2,social:15} },
+            { text:"Modelo misto: 60% locais e 40% externos", description:"Equilibra eficiência com desenvolvimento local", impact:{economy:5,environment:1,social:10} }
+        ]}
+    ],
+    /* 2 */ [
+        { title:"🚛 Gestão de Tráfego de Cargas", description:"O volume de caminhões aumentou 300% após a abertura da rota. Moradores reclamam de poluição e barulho. Uma rodovia de contorno custaria R$ 200 milhões.", choices:[
+            { text:"Manter rota atual para maximizar eficiência", description:"Menor custo mas alto impacto nas comunidades", impact:{economy:10,environment:-5,social:-12} },
+            { text:"Construir rodovia de contorno", description:"Alto investimento mas protege a qualidade de vida", impact:{economy:-15,environment:5,social:15} },
+            { text:"Implementar horários restritos para tráfego pesado", description:"Solução intermediária com regulação", impact:{economy:-5,environment:3,social:8} }
+        ]},
+        { title:"💧 Recursos Hídricos", description:"Estudos mostram que atividades da rota estão impactando recursos hídricos do Pantanal. Implementar sistema de tratamento custaria R$ 80 milhões e reduziria margens de lucro.", choices:[
+            { text:"Adiar investimento até tornar-se obrigatório", description:"Preserva capital mas aumenta danos ambientais", impact:{economy:8,environment:-15,social:-5} },
+            { text:"Implementar sistema completo de tratamento", description:"Protege recursos naturais essenciais", impact:{economy:-12,environment:18,social:8} },
+            { text:"Implementar solução gradual por etapas", description:"Equilibra investimento com proteção ambiental", impact:{economy:-5,environment:10,social:5} }
+        ]}
+    ],
+    /* 3 */ [
+        { title:"🏭 Industrialização Regional", description:"Empresas querem instalar indústrias ao longo da rota, gerando 15.000 empregos. Porém, isso aceleraria o desmatamento e pressionaria a infraestrutura local.", choices:[
+            { text:"Autorizar expansão industrial sem restrições", description:"Máximo crescimento econômico mas alto impacto ambiental", impact:{economy:20,environment:-18,social:10} },
+            { text:"Proibir novas indústrias para preservar o bioma", description:"Proteção ambiental mas perde oportunidades econômicas", impact:{economy:-15,environment:20,social:-5} },
+            { text:"Criar zonas industriais sustentáveis com critérios ambientais", description:"Desenvolvimento planejado e responsável", impact:{economy:8,environment:5,social:12} }
+        ]},
+        { title:"🌾 Agricultura e Agronegócio", description:"Produtores querem expandir áreas agrícolas aproveitando a logística da rota. Propõem converter 50.000 hectares de vegetação nativa em áreas produtivas.", choices:[
+            { text:"Aprovar expansão agrícola completa", description:"Forte crescimento econômico mas perda de biodiversidade", impact:{economy:18,environment:-20,social:8} },
+            { text:"Permitir apenas em áreas já degradadas", description:"Crescimento moderado com menor impacto ambiental", impact:{economy:8,environment:-5,social:10} },
+            { text:"Incentivar agricultura regenerativa e agrofloresta", description:"Modelo sustentável de longo prazo", impact:{economy:5,environment:12,social:15} }
+        ]}
+    ],
+    /* 4 */ [
+        { title:"♻️ Economia Circular", description:"Chegou o momento de decidir o futuro da rota. Investir em economia circular e energias renováveis custaria R$ 500 milhões, mas garantiria sustentabilidade.", choices:[
+            { text:"Manter modelo tradicional focado em lucro", description:"Retorno financeiro no curto prazo", impact:{economy:15,environment:-10,social:0} },
+            { text:"Transformar em corredor 100% sustentável", description:"Referência internacional em sustentabilidade", impact:{economy:-10,environment:20,social:18} },
+            { text:"Transição gradual para sustentabilidade", description:"Abordagem equilibrada e pragmática", impact:{economy:5,environment:12,social:12} }
+        ]},
+        { title:"🎓 Legado Educacional", description:"O projeto propõe criar um centro de estudos sobre desenvolvimento sustentável e gestão de corredores bioceânicos, capacitando gestores para projetos futuros.", choices:[
+            { text:"Focar apenas em operação comercial", description:"Prioriza rentabilidade imediata", impact:{economy:10,environment:0,social:-5} },
+            { text:"Investir em centro de referência internacional", description:"Cria legado educacional duradouro", impact:{economy:-8,environment:8,social:20} },
+            { text:"Criar programa de capacitação regional", description:"Desenvolve capacidades locais com menor custo", impact:{economy:0,environment:5,social:15} }
+        ]}
+    ],
+    /* 5 */ [
+        { title:"🤝 Acordo Aduaneiro entre Países", description:"Brasil, Paraguai, Argentina e Chile negociam simplificação alfandegária na rota. O Brasil pode ceder em algumas tarifas para acelerar o acordo, ou manter posição mais rígida.", choices:[
+            { text:"Ceder tarifas e firmar acordo amplo rapidamente", description:"Acelera o comércio mas reduz receita aduaneira", impact:{economy:8,environment:2,social:12} },
+            { text:"Manter tarifas e negociar lentamente", description:"Protege receita mas retarda a integração regional", impact:{economy:-5,environment:0,social:-8} },
+            { text:"Propor acordo gradual com revisões anuais", description:"Flexível e sustentável para todos os países", impact:{economy:10,environment:1,social:10} }
+        ]},
+        { title:"🌐 Comunidades Indígenas Transfronteiriças", description:"Grupos indígenas próximos à rota em Paraguai e Bolívia solicitam participação nas decisões e royalties pelo uso do território.", choices:[
+            { text:"Ignorar reivindicações e manter o cronograma", description:"Agilidade, mas risco de conflitos e sanções internacionais", impact:{economy:10,environment:-5,social:-18} },
+            { text:"Reconhecer direitos e criar conselho consultivo", description:"Justo e sustentável, exige tempo e recursos", impact:{economy:-8,environment:5,social:18} },
+            { text:"Negociar compensações financeiras pontuais", description:"Rápido mas pode gerar insatisfação futura", impact:{economy:-3,environment:0,social:5} }
+        ]}
+    ],
+    /* 6 */ [
+        { title:"🤖 Automação dos Postos de Controle", description:"Uma empresa de tecnologia propõe automatizar completamente os postos de inspeção e pedágio com IA, reduzindo custos em 60%, mas eliminando 3.200 empregos.", choices:[
+            { text:"Implementar automação total imediatamente", description:"Máxima eficiência operacional mas alto impacto social", impact:{economy:18,environment:3,social:-15} },
+            { text:"Manter operação manual com suporte tecnológico", description:"Preserva empregos mas menor eficiência", impact:{economy:-5,environment:0,social:12} },
+            { text:"Automatizar gradualmente com requalificação profissional", description:"Equilibra inovação com responsabilidade social", impact:{economy:10,environment:2,social:8} }
+        ]},
+        { title:"🌞 Energia Renovável nos Terminais", description:"Os terminais logísticos consomem energia equivalente a uma cidade de 200 mil habitantes. Propõe-se cobertura solar e geradores eólicos, com payback em 7 anos.", choices:[
+            { text:"Manter fornecimento convencional de energia", description:"Sem investimento inicial mas emissões altas", impact:{economy:5,environment:-12,social:-3} },
+            { text:"Adotar energia renovável em todos os terminais", description:"Alto investimento inicial com grandes ganhos ambientais", impact:{economy:-10,environment:20,social:8} },
+            { text:"Programa piloto em 30% dos terminais primeiro", description:"Teste controlado antes de escalar", impact:{economy:-3,environment:10,social:5} }
+        ]}
+    ],
+    /* 7 */ [
+        { title:"🗺️ Rota Turística Bioceânica", description:"Agências propõem criar um roteiro oficial por cidades históricas, parques naturais e comunidades tradicionais ao longo da rota. O investimento seria de R$ 120 milhões.", choices:[
+            { text:"Priorizar exclusivamente carga e logística comercial", description:"Foco no core do negócio, sem desviar recursos", impact:{economy:8,environment:-3,social:-5} },
+            { text:"Investir fortemente no turismo como segunda vocação", description:"Diversifica a economia e valoriza as comunidades", impact:{economy:12,environment:-5,social:18} },
+            { text:"Apoiar turismo comunitário de baixo impacto", description:"Renda local sem pressão sobre o ambiente", impact:{economy:5,environment:5,social:14} }
+        ]},
+        { title:"🎭 Festival Cultural Bioceânico", description:"Proposta de festival anual reunindo expressões artísticas do Brasil, Paraguai, Argentina e Chile, fortalecendo a identidade regional.", choices:[
+            { text:"Não apoiar: foco deve ser econômico", description:"Poupa recursos mas perde oportunidade cultural", impact:{economy:3,environment:0,social:-8} },
+            { text:"Festival grande com patrocínio público total", description:"Alto impacto cultural e turístico", impact:{economy:-5,environment:-2,social:20} },
+            { text:"Festival descentralizado financiado pelas comunidades", description:"Protagonismo local com custo reduzido", impact:{economy:2,environment:1,social:15} }
+        ]}
+    ],
+    /* 8 */ [
+        { title:"🌍 Certificação Ambiental Internacional", description:"A ONU propõe que a rota se torne referência mundial em infraestrutura sustentável. A certificação exige adaptações em 40% da rota, mas atrai investidores ESG globais.", choices:[
+            { text:"Recusar a certificação para evitar custos extras", description:"Sem burocracia adicional mas perde visibilidade global", impact:{economy:5,environment:-5,social:-3} },
+            { text:"Aceitar e se tornar caso de sucesso global", description:"Investimento alto com retorno de imagem e capital internacional", impact:{economy:10,environment:18,social:12} },
+            { text:"Criar padrão próprio sul-americano adaptado ao contexto local", description:"Autônomo e mais adequado à realidade regional", impact:{economy:5,environment:12,social:10} }
+        ]},
+        { title:"🚂 Ferrovia Bioceânica", description:"Com a rota consolidada, surge a proposta de construir uma ferrovia paralela para reduzir caminhões e emissões. Custo: R$ 18 bilhões em 12 anos.", choices:[
+            { text:"Focar em otimizar a rodovia existente", description:"Menor custo e prazo mais curto", impact:{economy:8,environment:-3,social:3} },
+            { text:"Aprovar e iniciar a ferrovia imediatamente", description:"Transformação logística de longo prazo", impact:{economy:15,environment:15,social:10} },
+            { text:"Consórcio internacional para viabilizar o projeto", description:"Divide custos e responsabilidades entre os países", impact:{economy:10,environment:10,social:14} }
+        ]}
+    ]
+];
+
+// ══════════════════════════════════════════════════════
+//  CONTROLE DE TELAS
+// ══════════════════════════════════════════════════════
+function showScreen(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+}
+
+// ══════════════════════════════════════════════════════
+//  INÍCIO
+// ══════════════════════════════════════════════════════
+function startGame() {
+    gameState.currentPhase    = 0;
+    gameState.currentScenario = 0;
+    gameState.scores          = { economy:50, environment:50, social:50 };
+    gameState.history         = [];
+    gameState.nickname        = '';
+    gameState.finalProfile    = '';
+    showScreen('game-screen');
+    loadScenario();
+}
+
+// ══════════════════════════════════════════════════════
+//  CARREGAR CENÁRIO
+// ══════════════════════════════════════════════════════
+function loadScenario() {
+    const ph  = gameState.currentPhase;
+    const sc  = gameState.currentScenario;
+
+    if (ph >= scenarios.length) { goToNickname(); return; }
+    if (sc >= scenarios[ph].length) {
+        gameState.currentPhase++;
+        gameState.currentScenario = 0;
+        loadScenario(); return;
+    }
+
+    const total = scenarios.reduce((a,b) => a + b.length, 0);
+    const done  = scenarios.slice(0, ph).reduce((a,b) => a + b.length, 0) + sc;
+    const cur   = scenarios[ph][sc];
+
+    document.getElementById('phase-indicator').innerHTML =
+        `${phases[ph]} &nbsp;|&nbsp; Decisão ${done+1} de ${total}`;
+    document.getElementById('scenario-title').textContent       = cur.title;
+    document.getElementById('scenario-description').textContent = cur.description;
+
+    const box = document.getElementById('choices-container');
+    box.innerHTML = '';
+    cur.choices.forEach((c, i) => {
+        const btn = document.createElement('button');
+        btn.className = 'choice-btn';
+        btn.innerHTML = `<strong>Opção ${String.fromCharCode(65+i)}</strong>${c.text}<br>
+            <small style="opacity:.8">${c.description}</small>`;
+        btn.onclick = () => makeChoice(c);
+        box.appendChild(btn);
+    });
+
+    document.getElementById('feedback-container').innerHTML = '';
+    updateIndicators();
+}
+
+// ══════════════════════════════════════════════════════
+//  FAZER ESCOLHA
+// ══════════════════════════════════════════════════════
+function makeChoice(choice) {
+    const s = gameState.scores;
+    s.economy     = Math.max(0, Math.min(100, s.economy     + choice.impact.economy));
+    s.environment = Math.max(0, Math.min(100, s.environment + choice.impact.environment));
+    s.social      = Math.max(0, Math.min(100, s.social      + choice.impact.social));
+    gameState.history.push({ phase: gameState.currentPhase, choice: choice.text, impact: choice.impact });
+
+    // Feedback
+    const badges = [];
+    if (choice.impact.economy     !== 0) badges.push(`<span class="badge badge-economy">💰 Economia ${choice.impact.economy>0?'+':''}${choice.impact.economy}</span>`);
+    if (choice.impact.environment !== 0) badges.push(`<span class="badge badge-environment">🌱 Ambiente ${choice.impact.environment>0?'+':''}${choice.impact.environment}</span>`);
+    if (choice.impact.social      !== 0) badges.push(`<span class="badge badge-social">👥 Social ${choice.impact.social>0?'+':''}${choice.impact.social}</span>`);
+    document.getElementById('feedback-container').innerHTML = `
+        <div class="feedback">
+            <strong>📊 Consequências da sua decisão:</strong>
+            ${choice.description}<br><br>${badges.join(' ')}
+        </div>`;
+
+    document.querySelectorAll('.choice-btn').forEach(b => b.disabled = true);
+    updateIndicators();
+    setTimeout(() => { gameState.currentScenario++; loadScenario(); }, 2800);
+}
+
+// ══════════════════════════════════════════════════════
+//  INDICADORES
+// ══════════════════════════════════════════════════════
+function updateIndicators() {
+    const s = gameState.scores;
+    ['economy','environment','social'].forEach(k => {
+        document.getElementById(k+'-value').textContent  = Math.round(s[k]);
+        document.getElementById(k+'-bar').style.width    = s[k] + '%';
+    });
+}
+
+// ══════════════════════════════════════════════════════
+//  PERFIL DE RESULTADO
+// ══════════════════════════════════════════════════════
+function buildProfile() {
+    const { economy, environment, social } = gameState.scores;
+    const avg      = (economy + environment + social) / 3;
+    const balanced = Math.abs(economy-environment)<15 && Math.abs(economy-social)<15 && Math.abs(environment-social)<15;
+    let profile, title, description;
+
+    if (balanced && avg >= 65)              { profile="🏆 Gestor Sustentável Exemplar";  title="Gestão Equilibrada Exemplar!"; description="Você demonstrou habilidade excepcional em equilibrar os três pilares. Suas decisões mostram visão de longo prazo e responsabilidade com a sustentabilidade."; }
+    else if (economy > environment+20 && economy > social+20) { profile="💰 Gestor Econômico"; title="Foco em Desenvolvimento Econômico"; description="Suas decisões priorizaram crescimento econômico. Considere também os impactos ambientais e sociais para garantir sustentabilidade a longo prazo."; }
+    else if (environment > economy+20 && environment > social+20) { profile="🌱 Gestor Ambientalista"; title="Protetor do Meio Ambiente"; description="Você priorizou a preservação ambiental. Importante conciliar conservação com desenvolvimento econômico e social."; }
+    else if (social > economy+20 && social > environment+20) { profile="👥 Gestor Social"; title="Defensor das Comunidades"; description="Forte compromisso com o bem-estar das comunidades. Garanta também a sustentabilidade ambiental e a viabilidade econômica."; }
+    else if (avg < 40)                     { profile="⚠️ Gestor em Desenvolvimento";    title="Oportunidade de Aprendizado"; description="Suas decisões geraram desafios em múltiplas dimensões. Reflita sobre a complexidade da gestão sustentável!"; }
+    else                                   { profile="⚖️ Gestor Equilibrado";            title="Gestão Balanceada"; description="Você buscou equilibrar os diferentes aspectos da gestão. Continue desenvolvendo essa habilidade de considerar múltiplas perspectivas."; }
+
+    gameState.finalProfile = profile;
+    return { profile, title, description };
+}
+
+// ══════════════════════════════════════════════════════
+//  TELA DE NICKNAME
+// ══════════════════════════════════════════════════════
+function goToNickname() {
+    buildProfile();
+    showScreen('nickname-screen');
+    document.getElementById('nickname-input').value = '';
+    document.getElementById('nick-error').textContent = '';
+}
+
+async function submitNickname() {
+    const input  = document.getElementById('nickname-input');
+    const errEl  = document.getElementById('nick-error');
+    const btn    = document.getElementById('btn-salvar');
+    const raw    = input.value.trim().toUpperCase();
+
+    errEl.textContent = '';
+    input.classList.remove('error');
+
+    if (raw.length < 2)         { errEl.textContent = '⚠ Digite pelo menos 2 letras.'; input.classList.add('error'); return; }
+    if (!/^[A-ZÁÉÍÓÚÀÃÕÂÊÎÔÛÇ]+$/.test(raw)) { errEl.textContent = '⚠ Use apenas letras.'; input.classList.add('error'); return; }
+    if (hasBadWord(raw))        { errEl.textContent = '🚫 Nome não permitido. Escolha outro.'; input.classList.add('error'); return; }
+
+    gameState.nickname = raw;
+
+    // Salvar no Firebase
+    if (window._fb) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Salvando...';
+        try {
+            await window._fb.saveScore(raw, gameState.scores, gameState.finalProfile);
+        } catch(e) {
+            console.error('Erro ao salvar:', e);
+        }
+        btn.disabled = false;
+        btn.textContent = '✅ Salvar no Ranking';
+    }
+
+    showResults();
+}
+
+function skipNickname() {
+    gameState.nickname = '';
+    showResults();
+}
+
+// ══════════════════════════════════════════════════════
+//  TELA DE RESULTADO
+// ══════════════════════════════════════════════════════
+async function showResults() {
+    const { economy, environment, social } = gameState.scores;
+    const total = Math.round(economy + environment + social);
+    const { profile, title, description } = buildProfile();
+
+    document.getElementById('result-title').textContent       = title;
+    document.getElementById('result-subtitle').textContent    = profile;
+    document.getElementById('result-description').textContent = description;
+    document.getElementById('final-economy').textContent      = Math.round(economy);
+    document.getElementById('final-environment').textContent  = Math.round(environment);
+    document.getElementById('final-social').textContent       = Math.round(social);
+    document.getElementById('total-score-val').textContent    = total;
+
+    showScreen('result-screen');
+    await renderResultRanking(gameState.nickname);
+}
+
+// ══════════════════════════════════════════════════════
+//  RENDERIZAR RANKINGS
+// ══════════════════════════════════════════════════════
+function medalIcon(i) { return ['🥇','🥈','🥉'][i] ?? (i+1)+'º'; }
+function posClass(i)  { return ['p1','p2','p3'][i] ?? ''; }
+
+async function renderHomeRanking() {
+    const listEl  = document.getElementById('home-ranking-list');
+    const statusEl= document.getElementById('fb-status-home');
+
+    if (!window._fb) {
+        statusEl.className = 'fb-status err';
+        statusEl.innerHTML = '<span class="fb-dot"></span> Firebase não configurado';
+        listEl.innerHTML   = '<div class="ranking-empty">Configure o Firebase para ativar o ranking.</div>';
+        return;
+    }
+
+    try {
+        const entries = await window._fb.loadWeekRanking(8);
+        statusEl.className = 'fb-status ok';
+        statusEl.innerHTML = '<span class="fb-dot"></span> Banco conectado ✓';
+
+        if (!entries.length) {
+            listEl.innerHTML = '<div class="ranking-empty">Nenhuma pontuação ainda esta semana. Seja o primeiro! 🚀</div>';
+            return;
+        }
+        listEl.innerHTML = entries.map((e,i) => `
+            <div class="ranking-row">
+                <div class="rank-pos ${posClass(i)}">${medalIcon(i)}</div>
+                <div class="rank-name">${e.nickname}</div>
+                <div class="rank-score">${e.score} pts</div>
+                <div class="rank-prof">${e.profile}</div>
+            </div>`).join('');
+    } catch(err) {
+        statusEl.className = 'fb-status err';
+        statusEl.innerHTML = '<span class="fb-dot"></span> Erro ao carregar ranking';
+        listEl.innerHTML   = '<div class="ranking-empty">Não foi possível carregar o ranking.</div>';
+        console.error(err);
+    }
+}
+
+async function renderResultRanking(myNick) {
+    const listEl = document.getElementById('result-ranking-list');
+    if (!window._fb) { listEl.innerHTML = '<div class="ranking-empty">Firebase não configurado.</div>'; return; }
+    try {
+        const entries = await window._fb.loadWeekRanking(15);
+        if (!entries.length) { listEl.innerHTML = '<div class="ranking-empty">Ranking ainda vazio.</div>'; return; }
+        listEl.innerHTML = entries.map((e,i) => `
+            <div class="rr-row ${e.nickname===myNick?'me':''}">
+                <div class="rr-pos ${posClass(i)}">${medalIcon(i)}</div>
+                <div class="rr-name">${e.nickname}${e.nickname===myNick?' ← você':''}</div>
+                <div class="rr-score">${e.score} pts</div>
+                <div class="rr-prof">${e.profile}</div>
+            </div>`).join('');
+    } catch(e) {
+        listEl.innerHTML = '<div class="ranking-empty">Erro ao carregar ranking.</div>';
+    }
+}
+
+// ══════════════════════════════════════════════════════
+//  REINICIAR / COMPARTILHAR
+// ══════════════════════════════════════════════════════
+function restartGame() {
+    showScreen('home-screen');
+    renderHomeRanking();
+}
+
+function shareResults() {
+    const { economy, environment, social } = gameState.scores;
+    const total = Math.round(economy + environment + social);
+    const nick  = gameState.nickname ? `Nickname: ${gameState.nickname}\n` : '';
+    const text  = `🌎 Rota Bioceânica — Meus Resultados:\n\n${nick}💰 Economia: ${Math.round(economy)}\n🌱 Meio Ambiente: ${Math.round(environment)}\n👥 Social: ${Math.round(social)}\n🏅 Total: ${total} pts\n\n${gameState.finalProfile}\n\nJogue você também!`;
+    if (navigator.share) navigator.share({ title:'Rota Bioceânica', text }).catch(() => copyText(text));
+    else copyText(text);
+}
+
+function copyText(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+    alert('Resultados copiados! Cole onde quiser compartilhar.');
+}
+
+// ══════════════════════════════════════════════════════
+//  INIT — espera Firebase carregar
+// ══════════════════════════════════════════════════════
+window.addEventListener('firebase-ready', () => {
+    document.getElementById('rh-week-label').textContent = window._fb.weekLabel();
+    renderHomeRanking();
+});
+
+// Fallback se Firebase demorar
+setTimeout(() => {
+    if (!window._fb) renderHomeRanking();
+}, 4000);
+</script>
+</body>
+</html>
